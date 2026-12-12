@@ -1,0 +1,123 @@
+name: Build TFBW Switch Emulator APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      emulator_repo:
+        description: 'Open-source Eden/Yuzu mirror Git URL'
+        required: true
+        default: 'https://github.com/eden-emulator/mirror.git'
+      build_variant:
+        description: 'Gradle variant (RelWithDebInfo or GenshinSpoofRelWithDebInfo)'
+        required: true
+        default: 'RelWithDebInfo'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Maximize runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/* /opt/ghc
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git cmake ninja-build ccache glslang-tools python3
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK, NDK 30, and CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;30.0.16138531 cmake;3.31.6'
+
+      - name: Clone Switch emulator source
+        run: |
+          git clone --recursive "${{ github.event.inputs.emulator_repo }}" emu-src
+
+      - name: Generate TFBW per-game config with Touch & Keyboard controls
+        run: |
+          mkdir -p emu-src/artifacts
+          cat << 'EOF' > emu-src/artifacts/01007300020FA000.ini
+          [Controls]
+          use_docked_mode\use_global=false
+          use_docked_mode=false
+          enable_accurate_vibrations\use_global=false
+          enable_accurate_vibrations=false
+          player_0_connected\use_global=false
+          player_0_connected=true
+          player_0_type\use_global=false
+          player_0_type=0
+          player_0_button_a="code:66,engine:keyboard"
+          player_0_button_b="code:32,engine:keyboard"
+          player_0_button_x="code:69,engine:keyboard"
+          player_0_button_y="code:81,engine:keyboard"
+          player_0_button_lstick="code:16777248,engine:keyboard"
+          player_0_button_rstick="code:67,engine:keyboard"
+          player_0_button_l="code:49,engine:keyboard"
+          player_0_button_r="code:50,engine:keyboard"
+          player_0_button_zl="code:51,engine:keyboard"
+          player_0_button_zr="code:52,engine:keyboard"
+          player_0_button_plus="code:16777220,engine:keyboard"
+          player_0_button_minus="code:16777219,engine:keyboard"
+          player_0_button_dleft="code:16777234,engine:keyboard"
+          player_0_button_dup="code:16777235,engine:keyboard"
+          player_0_button_dright="code:16777236,engine:keyboard"
+          player_0_button_ddown="code:16777237,engine:keyboard"
+          player_0_lstick="up:code$087$1engine$0keyboard,down:code$083$1engine$0keyboard,left:code$065$1engine$0keyboard,right:code$068$1engine$0keyboard"
+          player_0_rstick="up:code$073$1engine$0keyboard,down:code$075$1engine$0keyboard,left:code$074$1engine$0keyboard,right:code$076$1engine$0keyboard"
+          touch_enabled\use_global=false
+          touch_enabled=true
+
+          [Core]
+          use_multi_core\use_global=false
+          use_multi_core=true
+
+          [Cpu]
+          cpu_accuracy\use_global=false
+          cpu_accuracy=0
+          cpu_backend\use_global=false
+          cpu_backend=1
+
+          [Renderer]
+          backend\use_global=false
+          backend=1
+          gpu_accuracy\use_global=false
+          gpu_accuracy=0
+          resolution_setup\use_global=false
+          resolution_setup=1
+          use_asynchronous_shaders\use_global=false
+          use_asynchronous_shaders=true
+          use_disk_shader_cache\use_global=false
+          use_disk_shader_cache=true
+          use_reactive_flushing\use_global=false
+          use_reactive_flushing=true
+          EOF
+
+      - name: Compile Android APK
+        working-directory: emu-src/src/android
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.16138531
+        run: |
+          chmod +x gradlew
+          ./gradlew assemble${{ github.event.inputs.build_variant }} --no-daemon --max-workers=4
+
+      - name: Collect APK and TFBW config
+        run: |
+          find emu-src/src/android/app/build/outputs/apk -name "*.apk" -exec cp {} emu-src/artifacts/ \;
+          ls -lh emu-src/artifacts/
+
+      - name: Upload ready-to-install APK & config
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfbw-emulator-bundle
+          path: emu-src/artifacts/*
+          retention-days: 14
